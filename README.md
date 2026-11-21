@@ -90,10 +90,20 @@ See [`.env.example`](.env.example) for the full list. Key variables:
 - [Data Model](docs/data-model.md) — PostgreSQL schema, Redis keys, and stored embeddings
 - [Setup Guide](docs/setup-guide.md) — local dev, migrations, tests, deployment
 
-  ## Live deployment
+## Live Deployment
 
-  See the platform in action at the live demo: https://urban-mind-mauve.vercel.app
+UrbanMind is deployed and publicly accessible at:
 
-  ## License
+**[https://urbanmind-eight.vercel.app](https://urbanmind-eight.vercel.app)**
 
-  MIT — see [LICENSE](LICENSE).
+Open the link above to explore the ranked dashboard, interactive map, trend analytics, and PDF report generation using the labelled demo dataset.
+
+## GrowthX Off Campus Verification
+
+| Field | Value |
+|-------|-------|
+| Off Campus Code | **5NYGQZ** |
+
+## License
+
+MIT — see [LICENSE](LICENSE).
