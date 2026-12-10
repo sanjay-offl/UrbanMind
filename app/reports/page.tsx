@@ -71,7 +71,7 @@ export default function ReportsPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="min-h-full space-y-6 rounded-2xl bg-[var(--surface)] p-4 sm:p-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <PageHeader
           title={t('reports')}
@@ -93,7 +93,7 @@ export default function ReportsPage() {
 
       {/* Small Generate Form Modal */}
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-w-md border border-[var(--border)] bg-[var(--surface)] shadow-xl">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-base font-bold text-[#202124]">
               <FileText size={18} className="text-[#1A73E8]" />

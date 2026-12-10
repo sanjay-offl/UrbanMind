@@ -2,6 +2,7 @@
 
 import dynamic from 'next/dynamic';
 import { useEffect, useState, useMemo } from 'react';
+import { useRouter } from 'next/navigation';
 import 'leaflet/dist/leaflet.css';
 import type { GrievanceRecord } from '@/types/grievance';
 import { formatScore } from '@/lib/format';
@@ -33,6 +34,7 @@ export default function ComplaintMap({ grievances, className = '' }: ComplaintMa
     CircleMarker: React.ElementType;
     Tooltip: React.ElementType;
   } | null>(null);
+  const router = useRouter();
 
   useEffect(() => {
     let active = true;
@@ -106,6 +108,14 @@ export default function ComplaintMap({ grievances, className = '' }: ComplaintMa
                 fillColor: color,
                 fillOpacity: 0.85,
                 weight: 1.5,
+                className: 'complaint-map-marker',
+              }}
+              eventHandlers={{
+                click: () => router.push(`/grievances/${g.id}`),
+                mouseover: (event: { target: { setStyle: (style: { weight: number; fillOpacity: number }) => void } }) =>
+                  event.target.setStyle({ weight: 2.5, fillOpacity: 1 }),
+                mouseout: (event: { target: { setStyle: (style: { weight: number; fillOpacity: number }) => void } }) =>
+                  event.target.setStyle({ weight: 1.5, fillOpacity: 0.85 }),
               }}
             >
               {/* Dark Tooltip */}

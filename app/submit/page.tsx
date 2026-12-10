@@ -3,81 +3,92 @@
 import { useRef, useState } from 'react';
 import { ImagePlus, Mic, Send, Square, CheckCircle2, AlertCircle } from 'lucide-react';
 import PageHeader from '@/components/layout/page-header';
+import { getToken } from '@/lib/auth';
 
 interface IntakeResponse {
-  reference_id: string;
-  sector: string;
-  status: string;
-  confirmation_text: string;
-  confirmation_audio_base64: string | null;
-  confirmation_audio_mime_type: string | null;
+  classification: {
+    category: string;
+    sector: string;
+    language: string;
+    translation: string;
+    recommended_action: string;
+  };
+  provider: string;
   model: string;
-  demo_mode: boolean;
+  degraded: boolean;
+  note: string | null;
 }
 
-interface TranscriptResponse {
-  transcript: string;
-  detected_language: string;
-  confidence: number;
-  model: string;
-  demo_mode: boolean;
+interface SpeechRecognitionResultLike {
+  0: { transcript: string };
+}
+
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
 }
 
 export default function CitizenSubmitPage() {
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<BlobPart[]>([]);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const [text, setText] = useState('');
   const [photo, setPhoto] = useState<File | null>(null);
   const [recording, setRecording] = useState(false);
-  const [transcribing, setTranscribing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [detectedLanguage, setDetectedLanguage] = useState('');
   const [receipt, setReceipt] = useState<IntakeResponse | null>(null);
   const [error, setError] = useState('');
 
   async function startRecording() {
     setError('');
+    const speechWindow = window as Window & {
+      SpeechRecognition?: new () => SpeechRecognitionLike;
+      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+    };
+    const SpeechRecognitionClass = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
+    if (!SpeechRecognitionClass) {
+      setError('Voice input is not supported in this browser. Type your grievance or try a supported browser.');
+      return;
+    }
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
-      chunksRef.current = [];
-      recorder.ondataavailable = (event) => {
-        if (event.data.size) chunksRef.current.push(event.data);
+      const recognition = new SpeechRecognitionClass();
+      recognition.lang = navigator.language.startsWith('en') ? 'en-IN' : navigator.language;
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+      recognition.onresult = (event) => {
+        const transcript = event.results[0]?.[0]?.transcript?.trim();
+        if (transcript) {
+          setText((current) => current ? `${current}\n${transcript}` : transcript);
+        }
       };
-      recorder.onstop = async () => {
-        stream.getTracks().forEach((track) => track.stop());
-        const recordingBlob = new Blob(chunksRef.current, { type: 'audio/webm;codecs=opus' });
-        await transcribeRecording(recordingBlob);
+      recognition.onerror = (event) => {
+        setError(event.error === 'not-allowed'
+          ? 'Microphone access is blocked. Allow microphone access and try again.'
+          : 'Voice transcription failed. Please try again or type your grievance.');
       };
-      recorderRef.current = recorder;
-      recorder.start();
+      recognition.onend = () => setRecording(false);
+      recognitionRef.current = recognition;
+      recognition.start();
       setRecording(true);
     } catch {
-      setError('Microphone access is unavailable. Check browser permissions and try again.');
+      setRecording(false);
+      setError('Could not start voice transcription. Check microphone permissions and try again.');
     }
   }
 
   function stopRecording() {
-    if (!recorderRef.current || recorderRef.current.state === 'inactive') return;
+    recognitionRef.current?.stop();
+    recognitionRef.current = null;
     setRecording(false);
-    setTranscribing(true);
-    recorderRef.current.stop();
-  }
-
-  async function transcribeRecording(blob: Blob) {
-    try {
-      const form = new FormData();
-      form.append('file', blob, 'citizen-recording.webm');
-      const response = await fetch('/api/intake/voice', { method: 'POST', body: form });
-      const data = (await response.json()) as TranscriptResponse & { error?: string; detail?: string };
-      if (!response.ok) throw new Error(data.detail || data.error || 'Transcription failed');
-      setText((current) => current ? `${current}\n${data.transcript}` : data.transcript);
-      setDetectedLanguage(data.detected_language);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Transcription failed');
-    } finally {
-      setTranscribing(false);
-    }
   }
 
   async function submitComplaint(event: React.FormEvent<HTMLFormElement>) {
@@ -88,10 +99,25 @@ export default function CitizenSubmitPage() {
       const form = new FormData();
       form.append('text', text);
       if (photo) form.append('photo', photo);
-      const response = await fetch('/api/intake/complaints', { method: 'POST', body: form });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || data.error || 'Submission failed');
-      setReceipt(data as IntakeResponse);
+      const token = getToken();
+      const response = await fetch('/api/intake/complaints', {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        body: form,
+      });
+      const data = await response.json().catch(() => null) as {
+        ok?: boolean;
+        data?: IntakeResponse;
+        error?: string;
+        detail?: string;
+      } | null;
+      if (!response.ok) {
+        throw new Error(data?.error || data?.detail || `Submission failed (HTTP ${response.status})`);
+      }
+      if (!data?.ok || !data.data?.classification) {
+        throw new Error(data?.error || 'The server returned an invalid analysis response.');
+      }
+      setReceipt(data.data);
       setText('');
       setPhoto(null);
     } catch (caught) {
@@ -100,10 +126,6 @@ export default function CitizenSubmitPage() {
       setSubmitting(false);
     }
   }
-
-  const audioUrl = receipt?.confirmation_audio_base64 && receipt.confirmation_audio_mime_type
-    ? `data:${receipt.confirmation_audio_mime_type};base64,${receipt.confirmation_audio_base64}`
-    : null;
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
@@ -115,26 +137,25 @@ export default function CitizenSubmitPage() {
       {receipt ? (
         <div className="civic-panel space-y-4 border-l-4 border-l-[#34A853]">
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#137333]">
-            <CheckCircle2 size={16} /> Request Received
+            <CheckCircle2 size={16} /> Analysis Complete
           </div>
           <h2 className="text-xl font-bold text-[#202124]">
-            Reference #{receipt.reference_id}
+            {receipt.classification.category}
           </h2>
           <p className="text-sm leading-relaxed text-[#202124]">
-            {receipt.confirmation_text}
+            {receipt.classification.translation}
           </p>
           <div className="flex flex-wrap items-center gap-2 text-xs text-[#5F6368]">
-            <span className="rounded bg-[#F8FAFC] px-2.5 py-1 border border-[#E8EAED]">Sector: {receipt.sector}</span>
-            <span className="rounded bg-[#F8FAFC] px-2.5 py-1 border border-[#E8EAED]">Status: {receipt.status}</span>
+            <span className="rounded bg-[#F8FAFC] px-2.5 py-1 border border-[#E8EAED]">Sector: {receipt.classification.sector}</span>
+            <span className="rounded bg-[#F8FAFC] px-2.5 py-1 border border-[#E8EAED]">Language: {receipt.classification.language}</span>
             <span className="rounded bg-[#F8FAFC] px-2.5 py-1 border border-[#E8EAED]">Processor: {receipt.model}</span>
           </div>
 
-          {audioUrl && (
-            <div className="pt-2">
-              <span className="text-xs font-semibold text-[#5F6368] block mb-1.5">Audio Acknowledgement:</span>
-              <audio controls src={audioUrl} className="w-full max-w-md" />
-            </div>
-          )}
+          <p className="text-sm text-[#5F6368]">
+            Recommended action: {receipt.classification.recommended_action}
+          </p>
+
+          {receipt.note && <p className="text-xs text-[#5F6368]">{receipt.note}</p>}
 
           <div className="pt-3">
             <button
@@ -142,7 +163,7 @@ export default function CitizenSubmitPage() {
               onClick={() => setReceipt(null)}
               className="btn-primary"
             >
-              Submit another grievance
+              Analyze another grievance
             </button>
           </div>
         </div>
@@ -161,9 +182,9 @@ export default function CitizenSubmitPage() {
               placeholder="Tell us what is happening, where it is located, and how long it has been a problem (English, தமிழ், हिन्दी, etc.)..."
               className="w-full text-sm leading-relaxed"
             />
-            {detectedLanguage && (
+            {text && (
               <p className="mt-1.5 text-xs text-[#4285F4]">
-                Detected language: {detectedLanguage}. You can review or edit the text before sending.
+                Review or edit the transcript before sending.
               </p>
             )}
 
@@ -180,17 +201,11 @@ export default function CitizenSubmitPage() {
                 <button
                   type="button"
                   onClick={startRecording}
-                  disabled={transcribing}
                   className="btn-secondary"
                 >
                   <Mic size={15} className="text-[#4285F4]" />
-                  {transcribing ? 'Transcribing audio…' : 'Record voice note'}
+                  Record voice note
                 </button>
-              )}
-              {transcribing && (
-                <span className="text-xs text-[#5F6368] animate-pulse">
-                  Converting speech to text via Gemini / Cloud Speech…
-                </span>
               )}
             </div>
           </div>
