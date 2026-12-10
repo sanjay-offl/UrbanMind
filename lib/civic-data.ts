@@ -496,7 +496,7 @@ export function priorityScoreFromFactors(factors: PriorityFactors): number {
   for (const key of Object.keys(PRIORITY_WEIGHTS) as (keyof PriorityFactors)[]) {
     total += factors[key] * PRIORITY_WEIGHTS[key];
   }
-  return Math.round(clamp01(total) * 100);
+  return Math.round(clamp01(total) * 1000) / 10;
 }
 
 /**

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { FileText, Plus, Calendar, Sparkles } from 'lucide-react';
+import { FileText, Plus } from 'lucide-react';
 import PageHeader from '@/components/layout/page-header';
 import ReportList from '@/components/reports/report-list';
 import { useGeography } from '@/lib/ward-context';
@@ -29,7 +29,6 @@ export default function ReportsPage() {
   const [open, setOpen] = useState(false);
   const [type, setType] = useState('national_summary');
   const [dateRange, setDateRange] = useState('180');
-  const [includeAiSummary, setIncludeAiSummary] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -53,7 +52,6 @@ export default function ReportsPage() {
           city: selectedCity !== 'all' ? selectedCity : undefined,
           ward: selectedWard !== 'all' ? selectedWard : undefined,
           date_range_days: Number(dateRange),
-          include_ai_summary: includeAiSummary,
         }),
       });
 
@@ -145,19 +143,6 @@ export default function ReportsPage() {
               </select>
             </div>
 
-            {/* Include AI Summary Toggle */}
-            <label className="flex items-center gap-2 cursor-pointer pt-1 text-[#202124]">
-              <input
-                type="checkbox"
-                checked={includeAiSummary}
-                onChange={(e) => setIncludeAiSummary(e.target.checked)}
-                className="h-4 w-4 rounded border-[#DADCE0] text-[#1A73E8]"
-              />
-              <span className="flex items-center gap-1 font-medium">
-                <Sparkles size={13} className="text-[#4285F4]" />
-                Include Gemini AI executive policy synthesis
-              </span>
-            </label>
           </div>
 
           <DialogFooter className="gap-2">

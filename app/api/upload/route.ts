@@ -1,13 +1,15 @@
 import { handle, requirePermission, type ApiResult } from '@/lib/api-helpers';
 import { classifyComplaint } from '@/lib/civic-ai';
 import { parseCsv } from '@/lib/csv';
-import { redactPII, type Sector } from '@/lib/civic-data';
+import type { Sector } from '@/lib/civic-data';
+import { redactIndianPII } from '@/lib/redaction';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_ROWS = 300;
+const MAX_COMPLAINT_LENGTH = 2000;
 
 /** Candidate column names for the free-text complaint, in priority order. */
 const TEXT_COLUMNS = [
@@ -131,10 +133,11 @@ export async function POST(request: Request): Promise<Response> {
       const line = parsed.lineNumbers[i] ?? i + 2;
       const body = pick(row, [textColumn]);
 
-      if (body.length < 8) {
+      if (body.length < 8 || body.length > MAX_COMPLAINT_LENGTH) {
+        const redaction = redactIndianPII(body);
         results.push({
           line,
-          text: body,
+          text: redaction.text,
           sector: null,
           category: 'Unclassified',
           district: null,
@@ -149,11 +152,13 @@ export async function POST(request: Request): Promise<Response> {
           language_name: 'English',
           translation: '',
           confidence: 0,
-          redacted: false,
-          redacted_text: '',
+          redacted: redaction.redacted,
+          redacted_text: redaction.text,
           reasoning: '',
           recommended_action: '',
-          error: 'Complaint text is missing or shorter than 8 characters',
+          error: body.length < 8
+            ? 'Complaint text is missing or shorter than 8 characters'
+            : `Complaint text exceeds the ${MAX_COMPLAINT_LENGTH}-character limit`,
         });
         continue;
       }
@@ -168,11 +173,9 @@ export async function POST(request: Request): Promise<Response> {
       if (envelope.note && !firstError) firstError = envelope.note;
 
       const c = envelope.classification;
-      const redaction = redactPII(body);
-
       results.push({
         line,
-        text: body,
+        text: envelope.analyzed_text,
         sector: c.sector,
         category: c.category,
         district: district ?? c.district,
@@ -187,8 +190,8 @@ export async function POST(request: Request): Promise<Response> {
         language_name: c.language_name,
         translation: c.translation,
         confidence: c.confidence,
-        redacted: redaction.redacted,
-        redacted_text: redaction.text,
+        redacted: c.redacted,
+        redacted_text: envelope.analyzed_text,
         reasoning: c.reasoning,
         recommended_action: c.recommended_action,
         error: null,

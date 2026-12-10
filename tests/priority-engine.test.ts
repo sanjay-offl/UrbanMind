@@ -109,7 +109,28 @@ export function runPriorityEngineTests() {
   const zeroScore = priorityScoreFromFactors(zeroFactors);
   assert(zeroScore === 0, `Expected zero score 0, got ${zeroScore}`);
 
-  console.log('✓ All 5 Priority Engine unit tests passed successfully.');
+  // 6. Exact scoring precision and tier boundary values
+  const scoreFactors = (score: number) => ({
+    severity: score / 100,
+    urgency: score / 100,
+    population: score / 100,
+    infrastructure_gap: score / 100,
+    complaint_frequency: score / 100,
+    geographic_concentration: score / 100,
+    recency: score / 100,
+  });
+  assert(
+    priorityScoreFromFactors(scoreFactors(52.3)) === 52.3,
+    'Expected the weighted score to retain one decimal place'
+  );
+  assert(tierFor(51.9) === 'low', '51.9 should remain low');
+  assert(tierFor(52) === 'medium', '52 should be medium');
+  assert(tierFor(62.9) === 'medium', '62.9 should remain medium');
+  assert(tierFor(63) === 'high', '63 should be high');
+  assert(tierFor(71.9) === 'high', '71.9 should remain high');
+  assert(tierFor(72) === 'critical', '72 should be critical');
+
+  console.log('✓ Priority scoring, precision and tier boundary tests passed.');
   return true;
 }
 

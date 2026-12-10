@@ -11,6 +11,7 @@ import { runMultilingualTests } from './multilingual.test';
 import { runGate1Tests } from './gate-1-purge.test';
 import { runGate2Tests } from './gate-2-contract.test';
 import { runGate3Tests } from './gate-3-i18n.test';
+import { runAiWorkflowTests } from './ai-workflows.test';
 
 async function main() {
   console.log('========================================');
@@ -31,6 +32,8 @@ async function main() {
     runGate2Tests();
     console.log('');
     runGate3Tests();
+    console.log('');
+    await runAiWorkflowTests();
     console.log('\n========================================');
     console.log('   ✓ ALL TEST SUITES PASSED (100%)');
     console.log('========================================');

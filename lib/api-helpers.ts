@@ -41,6 +41,8 @@ function statusFor(result: { error: string; code?: string }): number {
       return 404;
     case 'rate_limited':
       return 429;
+    case 'payload_too_large':
+      return 413;
     case 'bad_request':
       return 400;
     default:

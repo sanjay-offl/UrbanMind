@@ -1,9 +1,11 @@
 import { clampText, handle, requirePermission, type ApiResult } from '@/lib/api-helpers';
 import { classifyComplaint } from '@/lib/civic-ai';
-import { redactPII } from '@/lib/civic-data';
+import { checkRateLimit } from '@/lib/rate-limit';
+import { redactIndianPII } from '@/lib/redaction';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+const MAX_COMPLAINT_LENGTH = 2000;
 
 /**
  * POST /api/intake/complaints — text intake.
@@ -15,6 +17,20 @@ export const dynamic = 'force-dynamic';
 export async function POST(request: Request): Promise<Response> {
   const guard = requirePermission(request, 'submit_complaint');
   if ('error' in guard) return handle(() => guard.error as ApiResult<never>);
+  if (!checkRateLimit(request, 'complaint-classification', 10, 60_000)) {
+    return handle((): ApiResult<never> => ({
+      ok: false,
+      error: 'Complaint analysis limit reached. Wait a minute and try again.',
+      code: 'rate_limited',
+    }));
+  }
+  if (Number(request.headers.get('content-length') ?? 0) > 4 * 1024 * 1024) {
+    return handle((): ApiResult<never> => ({
+      ok: false,
+      error: 'Request body exceeds the 4 MB limit.',
+      code: 'payload_too_large',
+    }));
+  }
 
   const contentType = request.headers.get('content-type') ?? '';
   let text = '';
@@ -23,13 +39,29 @@ export async function POST(request: Request): Promise<Response> {
   try {
     if (contentType.includes('multipart/form-data')) {
       const form = await request.formData();
-      text = clampText(form.get('text'), 6000);
-      locationHint = clampText(form.get('locationHint') || form.get('location'), 120) || null;
+      const rawText = form.get('text');
+      if (typeof rawText === 'string' && rawText.length > MAX_COMPLAINT_LENGTH) {
+        return handle((): ApiResult<never> => ({
+          ok: false,
+          error: `Complaint text must be ${MAX_COMPLAINT_LENGTH} characters or fewer.`,
+          code: 'bad_request',
+        }));
+      }
+      text = clampText(rawText, MAX_COMPLAINT_LENGTH);
+      const locationText = clampText(form.get('locationHint') || form.get('location'), 120);
+      locationHint = locationText ? redactIndianPII(locationText).text : null;
     } else {
       const body = (await request.json()) as { text?: unknown; locationHint?: unknown; location?: unknown };
-      text = clampText(body.text, 6000);
-      locationHint =
-        clampText(body.locationHint ?? body.location, 120) || null;
+      if (typeof body.text === 'string' && body.text.length > MAX_COMPLAINT_LENGTH) {
+        return handle((): ApiResult<never> => ({
+          ok: false,
+          error: `Complaint text must be ${MAX_COMPLAINT_LENGTH} characters or fewer.`,
+          code: 'bad_request',
+        }));
+      }
+      text = clampText(body.text, MAX_COMPLAINT_LENGTH);
+      const locationText = clampText(body.locationHint ?? body.location, 120);
+      locationHint = locationText ? redactIndianPII(locationText).text : null;
     }
   } catch {
     return handle((): ApiResult<never> => ({
@@ -48,14 +80,12 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   return handle(async (): Promise<ApiResult<unknown>> => {
-    const redaction = redactPII(text);
     const envelope = await classifyComplaint({ text, locationHint });
     return {
       ok: true,
       data: {
         ...envelope,
-        input: { text, location_hint: locationHint },
-        redaction,
+        input: { text: envelope.analyzed_text, text_analyzed: 'redacted', location_hint: locationHint },
       },
     };
   });

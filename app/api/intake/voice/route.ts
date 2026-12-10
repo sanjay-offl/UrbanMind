@@ -1,9 +1,10 @@
 import { clampText, handle, requirePermission, type ApiResult } from '@/lib/api-helpers';
 import { classifyComplaint, translateAndDetect } from '@/lib/civic-ai';
-import { redactPII } from '@/lib/civic-data';
+import { checkRateLimit } from '@/lib/rate-limit';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+const MAX_TRANSCRIPT_LENGTH = 2000;
 
 /**
  * POST /api/intake/voice — voice intake.
@@ -15,6 +16,20 @@ export const dynamic = 'force-dynamic';
 export async function POST(request: Request): Promise<Response> {
   const guard = requirePermission(request, 'submit_complaint');
   if ('error' in guard) return handle(() => guard.error as ApiResult<never>);
+  if (!checkRateLimit(request, 'voice-classification', 10, 60_000)) {
+    return handle((): ApiResult<never> => ({
+      ok: false,
+      error: 'Voice analysis limit reached. Wait a minute and try again.',
+      code: 'rate_limited',
+    }));
+  }
+  if (Number(request.headers.get('content-length') ?? 0) > 64 * 1024) {
+    return handle((): ApiResult<never> => ({
+      ok: false,
+      error: 'Request body exceeds the 64 KB limit.',
+      code: 'payload_too_large',
+    }));
+  }
 
   const contentType = request.headers.get('content-type') ?? '';
   let transcript = '';
@@ -32,7 +47,15 @@ export async function POST(request: Request): Promise<Response> {
           code: 'bad_request',
         }));
       }
-      transcript = clampText(form.get('transcript') ?? form.get('text'), 6000);
+      const rawTranscript = form.get('transcript') ?? form.get('text');
+      if (typeof rawTranscript === 'string' && rawTranscript.length > MAX_TRANSCRIPT_LENGTH) {
+        return handle((): ApiResult<never> => ({
+          ok: false,
+          error: `Transcript must be ${MAX_TRANSCRIPT_LENGTH} characters or fewer.`,
+          code: 'bad_request',
+        }));
+      }
+      transcript = clampText(rawTranscript, MAX_TRANSCRIPT_LENGTH);
       language = clampText(form.get('language'), 20);
       locationHint = clampText(form.get('locationHint'), 120) || null;
     } else {
@@ -42,7 +65,15 @@ export async function POST(request: Request): Promise<Response> {
         language?: unknown;
         locationHint?: unknown;
       };
-      transcript = clampText(body.transcript ?? body.text, 6000);
+      const rawTranscript = body.transcript ?? body.text;
+      if (typeof rawTranscript === 'string' && rawTranscript.length > MAX_TRANSCRIPT_LENGTH) {
+        return handle((): ApiResult<never> => ({
+          ok: false,
+          error: `Transcript must be ${MAX_TRANSCRIPT_LENGTH} characters or fewer.`,
+          code: 'bad_request',
+        }));
+      }
+      transcript = clampText(rawTranscript, MAX_TRANSCRIPT_LENGTH);
       language = clampText(body.language, 20);
       locationHint = clampText(body.locationHint, 120) || null;
     }
@@ -63,7 +94,6 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   return handle(async (): Promise<ApiResult<unknown>> => {
-    const redaction = redactPII(transcript);
     const detection = await translateAndDetect({ text: transcript });
     const envelope = await classifyComplaint({ text: transcript, locationHint });
     return {
@@ -73,11 +103,11 @@ export async function POST(request: Request): Promise<Response> {
         capture: {
           mode: 'browser-speech-recognition',
           declared_language: language || null,
-          characters: transcript.length,
-          transcript,
+          characters: envelope.analyzed_text.length,
+          transcript: envelope.analyzed_text,
+          text_analyzed: 'redacted',
         },
         detection,
-        redaction,
       },
     };
   });

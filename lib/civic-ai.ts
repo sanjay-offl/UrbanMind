@@ -30,6 +30,7 @@ import {
   classifyComplaintDeterministic,
   type Classification,
 } from './deterministic';
+import { redactIndianPII } from './redaction';
 import { GeminiError, aiProviderInfo, generateJson, isConfigured } from './gemini';
 
 export interface ClassificationEnvelope {
@@ -40,6 +41,7 @@ export interface ClassificationEnvelope {
   /** user-facing note, e.g. why the fallback was used */
   note: string | null;
   latency_ms: number;
+  analyzed_text: string;
 }
 
 const VALID_SECTORS = new Set([
@@ -104,34 +106,100 @@ function validate(raw: unknown, sourceText: string, locationHint?: string | null
   };
 }
 
+export function isValidClassificationPayload(raw: unknown): raw is Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const value = raw as Record<string, unknown>;
+  const sectors = [
+    'water', 'roads', 'sanitation', 'electricity', 'health',
+    'education', 'public_safety', 'agriculture', 'environment', 'transport',
+  ];
+  const categories = [
+    'Water Supply', 'Road Infrastructure', 'Sanitation & Waste', 'Electricity',
+    'Health & Medical', 'Education', 'Public Safety',
+    'Agriculture & Rural Livelihoods', 'Environment & Ecology', 'Public Transport',
+  ];
+  return (
+    typeof value.category === 'string' &&
+    categories.includes(value.category) &&
+    typeof value.subCategory === 'string' &&
+    typeof value.sector === 'string' &&
+    sectors.includes(value.sector) &&
+    typeof value.language === 'string' &&
+    typeof value.translation === 'string' &&
+    typeof value.severity === 'number' &&
+    Number.isInteger(value.severity) &&
+    value.severity >= 1 &&
+    value.severity <= 10 &&
+    typeof value.urgency === 'number' &&
+    Number.isInteger(value.urgency) &&
+    value.urgency >= 1 &&
+    value.urgency <= 5 &&
+    typeof value.sentiment === 'string' &&
+    ['negative', 'neutral', 'positive'].includes(value.sentiment) &&
+    typeof value.affected_group === 'string' &&
+    typeof value.location === 'string' &&
+    typeof value.state === 'string' &&
+    typeof value.district === 'string' &&
+    typeof value.recommended_action === 'string' &&
+    typeof value.reasoning === 'string' &&
+    typeof value.confidence === 'number' &&
+    Number.isFinite(value.confidence) &&
+    value.confidence >= 0 &&
+    value.confidence <= 1
+  );
+}
+
 export async function classifyComplaint(input: {
   text: string;
   locationHint?: string | null;
 }): Promise<ClassificationEnvelope> {
   const started = Date.now();
-  const text = input.text.trim();
+  const redaction = redactIndianPII(input.text.trim());
+  const text = redaction.text;
+  const locationHint = input.locationHint
+    ? redactIndianPII(input.locationHint).text
+    : null;
+  const withRedaction = (classification: Classification) => ({
+    ...classification,
+    redacted: redaction.redacted || classification.redacted,
+  });
 
   if (!isConfigured()) {
     return {
-      classification: classifyComplaintDeterministic({ text, locationHint: input.locationHint }),
+      classification: withRedaction(classifyComplaintDeterministic({ text, locationHint })),
       provider: 'fallback',
       model: 'deterministic-rules',
       degraded: false,
       note: aiProviderInfo().note,
       latency_ms: Date.now() - started,
+      analyzed_text: text,
     };
   }
 
   try {
-    const { data, model } = await generateJson<Record<string, unknown>>({
-      systemInstruction: SYSTEM_PROMPT,
-      prompt: buildClassificationPrompt({ text, locationHint: input.locationHint }),
-      schema: CLASSIFICATION_SCHEMA,
-      temperature: 0.15,
-      maxOutputTokens: 900,
-    });
+    let data: unknown;
+    let model = '';
+    let valid = false;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const result = await generateJson<unknown>({
+          systemInstruction: SYSTEM_PROMPT,
+          prompt: buildClassificationPrompt({ text, locationHint }),
+          schema: CLASSIFICATION_SCHEMA,
+          temperature: 0.15,
+          maxOutputTokens: 900,
+        });
+        data = result.data;
+        model = result.model;
+        valid = isValidClassificationPayload(data);
+        if (valid) break;
+      } catch (error) {
+        if (!(error instanceof SyntaxError) || attempt === 1) throw error;
+      }
+    }
+    if (!valid) throw new Error('Gemini returned a classification that did not match the required schema.');
 
-    const classification = validate(data, text, input.locationHint);
+    const classification = withRedaction(validate(data, text, locationHint));
     return {
       classification,
       provider: 'google',
@@ -139,6 +207,7 @@ export async function classifyComplaint(input: {
       degraded: false,
       note: null,
       latency_ms: Date.now() - started,
+      analyzed_text: text,
     };
   } catch (err) {
     const reason =
@@ -148,12 +217,13 @@ export async function classifyComplaint(input: {
           ? err.message
           : 'Unknown error';
     return {
-      classification: classifyComplaintDeterministic({ text, locationHint: input.locationHint }),
+      classification: withRedaction(classifyComplaintDeterministic({ text, locationHint })),
       provider: 'fallback',
       model: 'deterministic-rules',
       degraded: true,
       note: `Gemini analysis unavailable (${reason.slice(0, 160)}). Showing the deterministic rules-engine analysis instead.`,
       latency_ms: Date.now() - started,
+      analyzed_text: text,
     };
   }
 }
@@ -163,7 +233,9 @@ export async function translateAndDetect(input: {
   text: string;
   target?: string;
 }): Promise<{ language: string; translation: string; provider: 'google' | 'fallback'; model: string }> {
-  const deterministic = classifyComplaintDeterministic({ text: input.text });
+  const redaction = redactIndianPII(input.text);
+  const text = redaction.text;
+  const deterministic = classifyComplaintDeterministic({ text });
 
   if (!isConfigured()) {
     return {
@@ -178,7 +250,7 @@ export async function translateAndDetect(input: {
     const { data, model } = await generateJson<{ language: string; translation: string }>({
       systemInstruction:
         'You are a translator for Indian government civic services. Detect the input language and translate it faithfully into English. Preserve place names, numbers and units exactly. Do not summarise.',
-      prompt: `Translate to ${input.target ?? 'English'}:\n"""\n${input.text}\n"""`,
+      prompt: `Translate to ${input.target ?? 'English'}:\n"""\n${text}\n"""`,
       schema: {
         type: 'object',
         properties: {

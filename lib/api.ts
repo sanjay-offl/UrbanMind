@@ -94,19 +94,37 @@ export interface AgentHistoryEntry {
   content: string;
 }
 
+export interface AgentGeoScope {
+  level: 'india' | 'state' | 'district' | 'city' | 'ward';
+  state?: string;
+  district?: string;
+  city?: string;
+  ward?: string;
+}
+
 export async function chatAgent(
   message: string,
-  history: AgentHistoryEntry[] = []
+  history: AgentHistoryEntry[] = [],
+  geo: AgentGeoScope = { level: 'india' }
 ): Promise<ChatMessage> {
-  const res = await request<{ reply?: string; content?: string } | ChatMessage>('/api/agent', {
+  const res = await request<{
+    reply: string;
+    provider: 'google' | 'rules-based';
+    model: string;
+    scope: string;
+    note: string | null;
+  }>('/api/agent', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message, history }),
+    body: JSON.stringify({ message, history, ...geo }),
   });
-  const text = (res as any)?.reply ?? (res as any)?.content ?? (typeof res === 'string' ? res : 'No response');
   return {
     role: 'assistant',
-    content: text,
+    content: res.reply,
+    provider: res.provider,
+    model: res.model,
+    scope: res.scope,
+    note: res.note,
   };
 }
 
