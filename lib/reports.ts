@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { buildPdf, type PdfLine } from '@/lib/pdf';
 import {
   categories,
@@ -61,8 +63,13 @@ export function renderReportPdf(
   const ai = aiProviderInfo();
 
   const lines: PdfLine[] = [];
-  lines.push({ text: 'URBANMIND', size: 20, bold: true, gap: 0 });
-  lines.push({ text: 'Citizen Grievance Intelligence — Government of India', size: 10, gap: 14 });
+  lines.push({ text: 'URBANMIND', size: 20, bold: true, gap: 0, indent: 44 });
+  lines.push({
+    text: 'Citizen Grievance Intelligence — Government of India',
+    size: 10,
+    gap: 14,
+    indent: 44,
+  });
   lines.push(heading(REPORT_LABELS[type]));
   lines.push(sub(`Scope: ${geoName} · Generated ${new Date().toISOString().slice(0, 19).replace('T', ' ')} UTC`));
   lines.push(sub(`Prepared for ${options.generatedBy} (${options.role}). Source corpus: ${meta.requests.toLocaleString('en-IN')} requests across ${meta.states} states/UTs and ${meta.districts} districts.`));
@@ -190,6 +197,7 @@ export function renderReportPdf(
       author: `UrbanMind (generated for ${options.generatedBy})`,
       subject: REPORT_LABELS[type],
       footer: `UrbanMind · ${geoName} · ${new Date().getUTCFullYear()}`,
+      logoPng: readFileSync(join(process.cwd(), 'public', 'image.png')),
     }),
     filename: `urbanmind-${slug}.pdf`,
     title: REPORT_LABELS[type],

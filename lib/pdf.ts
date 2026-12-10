@@ -17,6 +17,7 @@ export interface PdfLine {
   size?: number;
   bold?: boolean;
   align?: Align;
+  indent?: number;
   /** extra vertical space after the line, in points */
   gap?: number;
   /** draw a horizontal rule above the line */
@@ -97,6 +98,7 @@ export interface PdfOptions {
   author: string;
   subject?: string;
   footer?: string;
+  logoPng?: Buffer;
 }
 
 export function buildPdf(lines: PdfLine[], options: PdfOptions): Buffer {
@@ -106,13 +108,27 @@ export function buildPdf(lines: PdfLine[], options: PdfOptions): Buffer {
 
   const startPage = () => {
     ops = [];
-    y = PAGE_HEIGHT - MARGIN_TOP;
+    const firstPageWithLogo = Boolean(options.logoPng) && pages.length === 0;
+    y = PAGE_HEIGHT - MARGIN_TOP - (firstPageWithLogo ? 18 : 0);
+    if (firstPageWithLogo) {
+      const logoSize = 36;
+      ops.push(
+        `q ${logoSize} 0 0 ${logoSize} ${MARGIN_X} ${(PAGE_HEIGHT - MARGIN_TOP - logoSize).toFixed(2)} cm /Im1 Do Q`
+      );
+    }
   };
 
   const approxWidth = (text: string, size: number) => text.length * size * 0.5;
 
-  const drawText = (text: string, size: number, bold: boolean, align: Align, mono: boolean) => {
-    let x = MARGIN_X;
+  const drawText = (
+    text: string,
+    size: number,
+    bold: boolean,
+    align: Align,
+    mono: boolean,
+    indent: number
+  ) => {
+    let x = MARGIN_X + indent;
     if (align === 'center') x = (PAGE_WIDTH - approxWidth(text, size)) / 2;
     else if (align === 'right') x = PAGE_WIDTH - MARGIN_X - approxWidth(text, size);
     const font = mono ? FONT_MONO : bold ? FONT_BOLD : FONT_REGULAR;
@@ -148,7 +164,14 @@ export function buildPdf(lines: PdfLine[], options: PdfOptions): Buffer {
     );
     for (const piece of line.text ? wrap(line.text, maxChars) : ['']) {
       ensureRoom(LINE_HEIGHT);
-      drawText(piece, size, Boolean(line.bold), line.align ?? 'left', Boolean(line.mono));
+      drawText(
+        piece,
+        size,
+        Boolean(line.bold),
+        line.align ?? 'left',
+        Boolean(line.mono),
+        line.indent ?? 0
+      );
     }
     y -= line.gap ?? 2;
   }
@@ -174,6 +197,17 @@ function assemble(pages: string[], options: PdfOptions): Buffer {
     `<< /Type /Font /Subtype /Type1 /BaseFont /${FONT_BASE_MONO} /Encoding /WinAnsiEncoding >>`
   );
 
+  let logoObject: number | null = null;
+  if (options.logoPng) {
+    const logo = parseRgbPng(options.logoPng);
+    logoObject = push(
+      `<< /Type /XObject /Subtype /Image /Width ${logo.width} /Height ${logo.height} ` +
+        `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode ` +
+        `/DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns ${logo.width} >> ` +
+        `/Length ${logo.data.length} >>\nstream\n${logo.data}\nendstream`
+    );
+  }
+
   const pageObjNums: number[] = [];
   const contentObjNums: number[] = pages.map((stream) =>
     push(`<< /Length ${Buffer.byteLength(stream, 'latin1')} >>\nstream\n${stream}\nendstream`)
@@ -195,7 +229,8 @@ function assemble(pages: string[], options: PdfOptions): Buffer {
       push(
         `<< /Type /Page /Parent ${pagesObjNum} 0 R ` +
           `/MediaBox [0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}] ` +
-          `/Resources << /Font << /F1 ${fontRegular} 0 R /F2 ${fontBold} 0 R /F3 ${fontMono} 0 R >> >> ` +
+          `/Resources << /Font << /F1 ${fontRegular} 0 R /F2 ${fontBold} 0 R /F3 ${fontMono} 0 R >>` +
+          `${logoObject ? ` /XObject << /Im1 ${logoObject} 0 R >>` : ''} >> ` +
           `/Contents ${contentObjNums[i]} 0 R >>`
       )
     );
@@ -227,4 +262,46 @@ function assemble(pages: string[], options: PdfOptions): Buffer {
     `startxref\n${xrefStart}\n%%EOF\n`;
 
   return Buffer.from(pdf, 'latin1');
+}
+
+function parseRgbPng(png: Buffer): { width: number; height: number; data: string } {
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  if (png.length < 33 || !png.subarray(0, 8).equals(signature)) {
+    throw new Error('The report logo is not a valid PNG image.');
+  }
+
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let interlace = 0;
+  const imageData: Buffer[] = [];
+  let offset = 8;
+
+  while (offset + 12 <= png.length) {
+    const length = png.readUInt32BE(offset);
+    const chunkStart = offset + 8;
+    const chunkEnd = chunkStart + length;
+    if (chunkEnd + 4 > png.length) throw new Error('The report logo PNG is malformed.');
+
+    const type = png.toString('ascii', offset + 4, offset + 8);
+    if (type === 'IHDR') {
+      width = png.readUInt32BE(chunkStart);
+      height = png.readUInt32BE(chunkStart + 4);
+      bitDepth = png[chunkStart + 8];
+      colorType = png[chunkStart + 9];
+      interlace = png[chunkStart + 12];
+    } else if (type === 'IDAT') {
+      imageData.push(png.subarray(chunkStart, chunkEnd));
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset = chunkEnd + 4;
+  }
+
+  if (!width || !height || bitDepth !== 8 || colorType !== 2 || interlace !== 0 || !imageData.length) {
+    throw new Error('The report logo must be a non-interlaced, 8-bit RGB PNG.');
+  }
+
+  return { width, height, data: Buffer.concat(imageData).toString('latin1') };
 }

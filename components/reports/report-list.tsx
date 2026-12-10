@@ -5,6 +5,8 @@ import { Download, FileText, Plus, RefreshCw, CheckCircle2 } from 'lucide-react'
 import { formatDate } from '@/lib/format';
 import { useGeography } from '@/lib/ward-context';
 import { useI18n } from '@/lib/i18n-context';
+import { getToken } from '@/lib/auth';
+import { toast } from '@/components/ui/toast';
 
 export interface ReportItem {
   id: string | number;
@@ -18,10 +20,11 @@ export interface ReportItem {
 }
 
 export default function ReportList({ onOpenGenerate }: { onOpenGenerate?: () => void }) {
-  const { geoBreadcrumb } = useGeography();
+  const { selectedState, selectedDistrict, selectedCity, selectedWard } = useGeography();
   const { locale, t } = useI18n();
   const [reports, setReports] = useState<ReportItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [downloadingId, setDownloadingId] = useState<string | number | null>(null);
 
   const fetchReports = () => {
     setLoading(true);
@@ -59,8 +62,46 @@ export default function ReportList({ onOpenGenerate }: { onOpenGenerate?: () => 
     fetchReports();
   }, []);
 
-  const getDownloadUrl = (item: ReportItem) => {
-    return `/api/reports/download?type=${encodeURIComponent(item.type)}`;
+  const downloadReport = async (item: ReportItem) => {
+    setDownloadingId(item.id);
+    try {
+      const params = new URLSearchParams({ type: item.type });
+      if (selectedWard !== 'all') params.set('level', 'ward');
+      else if (selectedCity !== 'all') params.set('level', 'city');
+      else if (selectedDistrict !== 'all') params.set('level', 'district');
+      else if (selectedState !== 'all') params.set('level', 'state');
+      else params.set('level', 'india');
+      if (selectedState !== 'all') params.set('state', selectedState);
+      if (selectedDistrict !== 'all') params.set('district', selectedDistrict);
+      if (selectedCity !== 'all') params.set('city', selectedCity);
+      if (selectedWard !== 'all') params.set('ward', selectedWard);
+
+      const token = getToken();
+      const response = await fetch(`/api/reports/download?${params.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+      const contentType = response.headers.get('content-type') ?? '';
+      if (!response.ok || !contentType.includes('application/pdf')) {
+        const error = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(error?.error || `Could not download PDF (HTTP ${response.status}).`);
+      }
+
+      const blob = await response.blob();
+      const disposition = response.headers.get('content-disposition') ?? '';
+      const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] ?? 'urbanmind-report.pdf';
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not download the report.');
+    } finally {
+      setDownloadingId(null);
+    }
   };
 
   if (loading) {
@@ -147,14 +188,15 @@ export default function ReportList({ onOpenGenerate }: { onOpenGenerate?: () => 
                 </td>
 
                 <td className="px-4 py-3 text-right">
-                  <a
-                    href={getDownloadUrl(report)}
-                    download
-                    className="btn-secondary py-1 px-2.5 text-xs inline-flex"
+                  <button
+                    type="button"
+                    onClick={() => downloadReport(report)}
+                    disabled={downloadingId === report.id}
+                    className="btn-secondary py-1 px-2.5 text-xs inline-flex disabled:cursor-wait disabled:opacity-60"
                   >
-                    <Download size={13} />
-                    <span>Download PDF</span>
-                  </a>
+                    <Download size={13} className={downloadingId === report.id ? 'animate-pulse' : ''} />
+                    <span>{downloadingId === report.id ? 'Preparing PDF…' : t('downloadPdf')}</span>
+                  </button>
                 </td>
               </tr>
             ))}
